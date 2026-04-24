@@ -1,0 +1,130 @@
+services:
+  metabase:
+    image: metabase/metabase-enterprise:v1.60.2
+    ports:
+      - 3000:3000
+    container_name: metabase
+    hostname: metabase
+    volumes:
+      - /dev/urandom:/dev/random:ro
+    environment:
+      MB_METABOT_ENABLED: true
+      MB_LLM_METABOT_PROVIDER: anthropic/claude-haiku-4-5 # this is the model we tell Metabase to use for Metabot, then the proxy does its thing
+      MB_LLM_ANTHROPIC_API_BASE_URL: http://thinking-proxy:3000 # this is the URL that Metabase will call to reach the proxy, which will then forward to the local model or OpenAI depending on the configuration
+      MB_LLM_ANTHROPIC_API_KEY: sk-ant-test # this is the API key that Metabase will use when calling the proxy, which the proxy can check to authenticate the request
+      MB_LOAD_SAMPLE_CONTENT: false
+      MB_DB_TYPE: postgres
+      MB_DB_CONNECTION_URI: "postgres://app-db:5432/metabase?user=metabase&password=mysecretpassword&sslmode=prefer"
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2048M
+        reservations:
+          cpus: '2'
+          memory: 2048M
+    depends_on: 
+      app-db:
+        condition: service_healthy
+    healthcheck:
+      test: curl --fail -X GET -I http://localhost:3000/api/health || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 100
+  app-db:
+    image: postgres:18-alpine
+    container_name: app-db
+    hostname: app-db
+    environment:
+      POSTGRES_USER: metabase
+      POSTGRES_DB: metabase
+      POSTGRES_PASSWORD: mysecretpassword
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 2048M
+        reservations:
+          cpus: '4'
+          memory: 1024M
+    command: -c log_statement=all -c 'max_connections=10000'
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metabase -d metabase"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+  setup:
+    image: python:3-alpine
+    container_name: setup
+    volumes:
+      - $PWD/setup/:/app/
+    depends_on:
+      metabase:
+        condition: service_healthy
+    command: sh -c "apk add postgresql-client && pg_restore -w --user metabase -h postgres-data1 -d sample -j 8 /app/sample.gz && pip install --disable-pip-version-check -r /app/requirements.txt && python /app/setup.py"
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 64M
+        reservations:
+          cpus: '0.5'
+          memory: 32M
+    environment:
+      PGPASSWORD: metasample123
+      host: http://metabase
+      port: 3000
+      dbs: 1
+  postgres-data1:
+    image: postgres:18-alpine
+    container_name: postgres-data1
+    hostname: postgres-data1
+    environment:
+      POSTGRES_USER: metabase
+      POSTGRES_DB: sample
+      POSTGRES_PASSWORD: metasample123
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1024M
+        reservations:
+          cpus: '2'
+          memory: 1024M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metabase -d sample"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    command: -c log_statement=all -c max_connections=10000
+  proxy:
+    image: oven/bun:1.3-slim
+    container_name: thinking-proxy
+    hostname: thinking-proxy
+    volumes:
+      - $PWD/thinking_proxy/:/app/
+    working_dir: /app/
+    command: ["bun", "run", "--hot", "proxy"] # this starts the proxy in hot-reload mode, so it will automatically pick up changes to the code without needing to restart the container, I just do this to iterate faster
+    environment:
+      NODE_ENV: production # set to production to disable bun's dev warnings, doesn't actually affect the code since we check the model_type env var to determine behavior
+      PROXY_HOST: 0.0.0.0 # bind to all interfaces so that it can receive requests from the metabase container. You could restrict this to just the IP of the metabase container for a tiny bit of extra security, but since this is just an example I'm keeping it simple
+      PROXY_PORT: 3000 # the port that the proxy will listen on
+      # Now here comes the interesting part: these are the environment variables that the proxy will use to determine how to forward requests from Metabase. The idea is that you can configure the proxy to forward to a local model running in another container, or to OpenAI, or in theory to any other API that has a compatible interface, without needing to change anything in Metabase since it will always call the same URL with the same API key.
+      # TARGET_HOST: 172.20.0.1 # this is the default gateway for the Docker network, which is how the proxy can reach services running on the host machine. If you were running a local Qwen3.6 model in another container, you could set this to the hostname of that container instead (e.g. "local-model") and make sure that container is on the same Docker network as the proxy. As I had llama-server running on a separate container stack, I needed to go to the host and then hit the exposed port to reach it, hence why I set it to the gateway IP and not a container hostname, but if the llama-server is in this same stack, this should be set to the hostname of the llama-server container.
+      # TARGET_PORT: 8000 # this is the port that the proxy will use to reach the local model. If you were forwarding to OpenAI instead, this can be left as is since it won't be used.
+      # TARGET_PROTOCOL: http # this is the protocol that the proxy will use to reach the local model, either http or https. Again, if forwarding to OpenAI this can be left commented out
+      # model_type: local # set to "local" to forward to a local model, or "openai" to forward to OpenAI. This is how the proxy determines where to send requests from Metabase, so you can switch between local and OpenAI just by changing this environment variable and without needing to change anything in Metabase since it will always call the same URL with the same API key
+      proxy_api_key: sk-ant-test # this is the API key that the proxy will check for when receiving requests from Metabase, you can set this to whatever you want as long as it matches the MB_LLM_ANTHROPIC_API_KEY variable in the Metabase configuration, this is just to add a layer of security so that random requests from other sources can't hit the proxy and use up your local resources or OpenAI quota
+      # To use OpenAI instead of the local target:
+      model_type: openai 
+      model_name: gpt-5.4-mini # this is the model name that the proxy will use when forwarding requests to OpenAI, it can be set to any valid OpenAI model name
+      reasoning_effort: medium # this is the reasoning effort you can pass to OpenAI to control the latency vs quality tradeoff, it can be set to "low", "medium", or "high" depending on your needs, higher reasoning effort will result in longer response times but better quality responses, you can experiment with this to find the right balance for your use case
+      external_api_key: <your_openai_api_key_here> # this is the API key that the proxy will use when forwarding requests to OpenAI, you need to set this to your actual OpenAI API key for it to work, but be careful not to expose this key in any public repositories or logs since it can be used by anyone to access your OpenAI account and use up your quota
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 128M
+        reservations:
+          cpus: '1'
+          memory: 128M
