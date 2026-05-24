@@ -30,6 +30,7 @@ const REASONING_EFFORT = normalizeReasoningEffort(
     Bun.env.REASONING,
 );
 const PROXY_API_KEY = Bun.env.proxy_api_key ?? Bun.env.PROXY_API_KEY;
+const OLLAMA_MODEL_NAME = Bun.env.OLLAMA_MODEL_NAME ?? Bun.env.ollama_model_name ?? "mistral";
 const EXTERNAL_API_KEY =
   Bun.env.external_api_key ??
   Bun.env.EXTERNAL_API_KEY ??
@@ -95,6 +96,22 @@ async function handleRequest(req: Request): Promise<Response> {
   return jsonResponse({ error: `Unsupported model_type: ${MODEL_TYPE}` }, 500);
 }
 
+function maybeRewriteModelName(body: Uint8Array): Uint8Array {
+  if (MODEL_TYPE !== "local" || body.byteLength === 0) return body;
+  
+  try {
+    const text = decoder.decode(body);
+    const obj = JSON.parse(text);
+    if (obj.model) {
+      obj.model = OLLAMA_MODEL_NAME;
+      return encoder.encode(JSON.stringify(obj));
+    }
+  } catch {
+    // Not JSON or parse failed, return unchanged
+  }
+  return body;
+}
+
 async function handleLocalRequest(
   req: Request,
   requestUrl: URL,
@@ -117,11 +134,12 @@ async function handleLocalRequest(
     incomingBody,
     incomingContentType,
   );
-
+  
+  const bodyToSend = maybeRewriteModelName(incomingBody);
   const upstreamResponse = await fetch(targetUrl, {
     method: req.method,
     headers: forwardHeaders,
-    body: shouldSendBody(req.method) ? incomingBody : undefined,
+    body: shouldSendBody(req.method) ? bodyToSend : undefined,
     redirect: "manual",
   });
 
