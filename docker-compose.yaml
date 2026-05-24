@@ -53,28 +53,28 @@ services:
       interval: 5s
       timeout: 5s
       retries: 3
-  setup:
-    image: python:3-alpine
-    container_name: setup
-    volumes:
-      - $PWD/setup/:/app/
-    depends_on:
-      metabase:
-        condition: service_healthy
-    command: sh -c "apk add postgresql-client && pg_restore -w --user metabase -h postgres-data1 -d sample -j 8 /app/sample.gz && pip install --disable-pip-version-check -r /app/requirements.txt && python /app/setup.py"
-    deploy:
-      resources:
-        limits:
-          cpus: '1'
-          memory: 64M
-        reservations:
-          cpus: '0.5'
-          memory: 32M
-    environment:
-      PGPASSWORD: metasample123
-      host: http://metabase
-      port: 3000
-      dbs: 1
+  # setup:
+  #   image: python:3-alpine
+  #   container_name: setup
+  #   volumes:
+  #     - $PWD/setup/:/app/
+  #   depends_on:
+  #     metabase:
+  #       condition: service_healthy
+  #   command: sh -c "apk add postgresql-client && pg_restore -w --user metabase -h postgres-data1 -d sample -j 8 /app/sample.gz && pip install --disable-pip-version-check -r /app/requirements.txt && python /app/setup.py"
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         cpus: '1'
+  #         memory: 64M
+  #       reservations:
+  #         cpus: '0.5'
+  #         memory: 32M
+  #   environment:
+  #     PGPASSWORD: metasample123
+  #     host: http://metabase
+  #     port: 3000
+  #     dbs: 1
   postgres-data1:
     image: postgres:18-alpine
     container_name: postgres-data1
@@ -110,13 +110,14 @@ services:
       PROXY_HOST: 0.0.0.0 # bind to all interfaces so that it can receive requests from the metabase container. You could restrict this to just the IP of the metabase container for a tiny bit of extra security, but since this is just an example I'm keeping it simple
       PROXY_PORT: 3000 # the port that the proxy will listen on
       # Now here comes the interesting part: these are the environment variables that the proxy will use to determine how to forward requests from Metabase. The idea is that you can configure the proxy to forward to a local model running in another container, or to OpenAI, or in theory to any other API that has a compatible interface, without needing to change anything in Metabase since it will always call the same URL with the same API key.
-      # TARGET_HOST: 172.20.0.1 # this is the default gateway for the Docker network, which is how the proxy can reach services running on the host machine. If you were running a local Qwen3.6 model in another container, you could set this to the hostname of that container instead (e.g. "local-model") and make sure that container is on the same Docker network as the proxy. As I had llama-server running on a separate container stack, I needed to go to the host and then hit the exposed port to reach it, hence why I set it to the gateway IP and not a container hostname, but if the llama-server is in this same stack, this should be set to the hostname of the llama-server container.
-      # TARGET_PORT: 8000 # this is the port that the proxy will use to reach the local model. If you were forwarding to OpenAI instead, this can be left as is since it won't be used.
-      # TARGET_PROTOCOL: http # this is the protocol that the proxy will use to reach the local model, either http or https. Again, if forwarding to OpenAI this can be left commented out
-      # model_type: local # set to "local" to forward to a local model, or "openai" to forward to OpenAI. This is how the proxy determines where to send requests from Metabase, so you can switch between local and OpenAI just by changing this environment variable and without needing to change anything in Metabase since it will always call the same URL with the same API key
+      TARGET_HOST: host.docker.internal # this is the default gateway for the Docker network, which is how the proxy can reach services running on the host machine. If you were running a local Qwen3.6 model in another container, you could set this to the hostname of that container instead (e.g. "local-model") and make sure that container is on the same Docker network as the proxy. As I had llama-server running on a separate container stack, I needed to go to the host and then hit the exposed port to reach it, hence why I set it to the gateway IP and not a container hostname, but if the llama-server is in this same stack, this should be set to the hostname of the llama-server container.
+      TARGET_PORT: 11434 # this is the port that the proxy will use to reach the local model. If you were forwarding to OpenAI instead, this can be left as is since it won't be used.
+      TARGET_PROTOCOL: http # this is the protocol that the proxy will use to reach the local model, either http or https. Again, if forwarding to OpenAI this can be left commented out
+      model_type: local # set to "local" to forward to a local model, or "openai" to forward to OpenAI. This is how the proxy determines where to send requests from Metabase, so you can switch between local and OpenAI just by changing this environment variable and without needing to change anything in Metabase since it will always call the same URL with the same API key
+      OLLAMA_MODEL_NAME: mistral # or whichever existing ollama model you wish to use
       proxy_api_key: sk-ant-test # this is the API key that the proxy will check for when receiving requests from Metabase, you can set this to whatever you want as long as it matches the MB_LLM_ANTHROPIC_API_KEY variable in the Metabase configuration, this is just to add a layer of security so that random requests from other sources can't hit the proxy and use up your local resources or OpenAI quota
       # To use OpenAI instead of the local target:
-      model_type: openai 
+      # model_type: local 
       model_name: gpt-5.4-mini # this is the model name that the proxy will use when forwarding requests to OpenAI, it can be set to any valid OpenAI model name
       reasoning_effort: medium # this is the reasoning effort you can pass to OpenAI to control the latency vs quality tradeoff, it can be set to "low", "medium", or "high" depending on your needs, higher reasoning effort will result in longer response times but better quality responses, you can experiment with this to find the right balance for your use case
       external_api_key: <your_openai_api_key_here> # this is the API key that the proxy will use when forwarding requests to OpenAI, you need to set this to your actual OpenAI API key for it to work, but be careful not to expose this key in any public repositories or logs since it can be used by anyone to access your OpenAI account and use up your quota
